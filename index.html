@@ -454,20 +454,13 @@
     </div>
 
     <div id="view-result" class="page-view">
-        <div style="text-align: center; margin-bottom: 20px;">
-            <h2 style="color: var(--primary-teal); font-size: 1.6rem; margin-bottom: 8px;">🧬 您的肝龄测试报告</h2>
-            <p style="font-size: 1.05rem; margin:0;"><strong><span id="res-name"></span></strong>，以下是您的专属肝脏分析结果：</p>
-        </div>
+        <!-- 隐藏存储真实 liver age（给 pdfData 用，前端不显示） -->
+        <input type="hidden" id="res-liver-age" value="--">
+        <span id="res-name" style="display:none;"></span>
 
-        <!-- 肝龄展示卡 -->
-        <div style="text-align:center; background:linear-gradient(135deg,#154d45,#0b3a34); color:white; border-radius:16px; padding:30px 20px; margin-bottom:25px; box-shadow:0 6px 20px rgba(21,77,69,0.3);">
-            <p style="margin:0 0 6px; font-size:0.9rem; opacity:0.75; letter-spacing:1px;">📊 根据您的评估结果</p>
-            <p style="margin:0 0 10px; font-size:1rem; font-weight:600;">您目前的肝龄评估为</p>
-            <div style="font-size:6rem; font-weight:900; line-height:1; color:#F2B705;" id="res-liver-age">--</div>
-            <p style="margin:8px 0 0; font-size:1.1rem; opacity:0.85; font-weight:500;">岁</p>
-        </div>
-
-        <div id="dynamic-result-content" class="result-box"></div>
+        <!-- 🔒 唯一显示元素：勾起好奇心的 CTA 卡 — 强迫用户点 WhatsApp 才能看 -->
+        <!-- 注：故意不加 result-box class，避免红色顶条干扰新版绿色 CTA -->
+        <div id="dynamic-result-content"></div>
     </div>
 
 </div>
@@ -476,6 +469,40 @@
     // 你的专属后端连接
     const GOOGLE_SCRIPT_URL = "https://script.google.com/macros/s/AKfycbyRUwfknZKjGzb8-oq7KvNU8dcRSQfQKy6deDJQn8gZYnEh_CNUtlrn-Y0GBYaPj4HM/exec";
     const WHATSAPP_NUMBER = "601157852356";
+
+    // ── 领取报告：触发 automation workflow（送出资料 → Apps Script 调 APITemplate.io 生成 PDF → 写入 Sheet）──
+    // ⚠️ 用 FormData + fetch keepalive 跟 form_completed 同款 — Apps Script 已验证可正确解析
+    //    （之前用 sendBeacon + URLSearchParams 解析失败，导致 row 34 空数据 bug）
+    function claimReport() {
+        try {
+            if (!window._claimData) {
+                console.warn('⚠️ claimReport: _claimData 还没建好');
+                return true;
+            }
+            if (window._claimSent) {
+                console.log('ℹ️ claimReport: 已送过，skip');
+                return true;
+            }
+            window._claimSent = true;
+
+            // FormData (multipart) — Apps Script e.parameter 对这个 100% work
+            const claimFormData = new FormData();
+            Object.entries(window._claimData).forEach(([k, v]) => claimFormData.append(k, String(v)));
+            claimFormData.append('formStatus', 'report_claimed');
+            claimFormData.append('claimTimestamp', new Date().toISOString());
+
+            fetch(GOOGLE_SCRIPT_URL, {
+                method: 'POST',
+                body: claimFormData,
+                mode: 'no-cors',
+                keepalive: true   // 保证页面切到 WhatsApp 时 request 也送出
+            }).then(() => console.log('✅ 报告领取已送出 (FormData + fetch keepalive)'))
+              .catch(err => console.error('claim fetch failed', err));
+        } catch (e) {
+            console.error('claimReport error:', e);
+        }
+        return true; // 让 <a href> 继续打开 WhatsApp
+    }
 
     function goToQuiz() {
         document.getElementById('view-vsl').classList.remove('active-view');
@@ -550,30 +577,196 @@
         }
         const liverAge = Math.max(20, userAgeNum + liverAgeOffset);  // 不能低于 20 岁
 
-        const formData = new FormData();
-        formData.append('userName', userName);
-        formData.append('userEmail', userEmail);
-        formData.append('userPhone', userPhone);
-        formData.append('userAge', document.getElementById('userAge').value);
-        formData.append('liverAge', liverAge);
-        formData.append('totalScore', totalScore);
-        // 记录 q1-q10 每题的答案
+        // ── 把所有资料先存到 window._claimData，给 2 次 fetch 共用 ──
+        // 第 1 次：下面填完表 → formStatus="form_completed" (捕获 lead)
+        // 第 2 次：claimReport() → formStatus="report_claimed" (触发 automation 发报告)
+        const claimDataMap = {
+            userName: userName,
+            userEmail: userEmail,
+            userPhone: userPhone,
+            userAge: document.getElementById('userAge').value,
+            liverAge: liverAge,
+            totalScore: totalScore,
+            big1: currentSituation,
+            big2: outcome,
+            big3: document.getElementById('big3').value,
+            big4: budget,
+            big5: extraInfo
+        };
         for (let i = 1; i <= 10; i++) {
-            formData.append('q' + i, qAnswers['q' + i] || '未作答');
+            claimDataMap['q' + i] = qAnswers['q' + i] || '未作答';
         }
-        formData.append('big1', currentSituation);
-        formData.append('big2', outcome);
-        formData.append('big3', document.getElementById('big3').value);
-        formData.append('big4', budget);
-        formData.append('big5', extraInfo);
-
-        fetch(GOOGLE_SCRIPT_URL, { method: 'POST', body: formData })
-            .then(response => console.log('资料已送达 Google Sheet'))
-            .catch(error => console.error('发送资料失败', error));
+        window._claimData = claimDataMap;
+        // ────────────────────────────────────────────────────
 
         const recommendedBoxes = totalScore <= 50 ? 7 : 4;
-        const riskLabel = totalScore <= 50 ? '超速老化' : (totalScore <= 80 ? '肝脏比实际年龄老了 5～8 岁' : '肝龄状态良好');
-        let waMessage = `Hi 健康顾问，我是 ${userName}，刚做完《肝龄测试》。\n我的肝龄是 ${liverAge} 岁，目前状况是「${currentSituation}」。\n我想达成的目标：${outcome}。\n\n想跟你做一次 1 对 1 健康咨询，看看我适合怎么搭配（饮食 / 习惯 / 营养品）改善。`;
+        const riskLabel = totalScore <= 50 ? '高风险 · 发炎期' : (totalScore <= 80 ? '中风险 · 亚健康' : '低风险 · 保养期');
+        window._claimData.riskLevel = riskLabel;
+
+        // ═══════════════════════════════════════════════════════════
+        // 🆕 BUILD pdfData — 整份 PDF 渲染要的数据（送给 AppScript 转发 APITemplate.io）
+        // ═══════════════════════════════════════════════════════════
+        (function buildPdfData() {
+            const IMG_BASE = 'https://cdn.jsdelivr.net/gh/ahmoimotivation/master-liv-pdf-assets@main';
+            const riskClass = totalScore <= 50 ? 'red' : (totalScore <= 80 ? 'yellow' : 'green');
+            const ageDiffNum = Math.abs(liverAge - userAgeNum);
+            const ageDiffDisplay = liverAge > userAgeNum ? `+${ageDiffNum} 岁`
+                                 : liverAge < userAgeNum ? `-${ageDiffNum} 岁`
+                                 : '持平';
+
+            // 风险信号 (基于 q1-q10 哪些 = 0)
+            const riskSignalMapForPdf = {
+                q1: '长期熬夜，作息不规律', q2: '经常饮酒应酬',
+                q3: '饮食高油 / 煎炸，肝脏超负荷', q4: '长期疲惫，睡够了还是累',
+                q5: '缺乏运动，代谢缓慢', q6: '腹部肥胖，内脏脂肪高',
+                q7: '高压焦虑，肝火旺盛', q8: '消化不良，胃胀气频繁',
+                q9: '长期服用西药，肝脏负担重', q10: '肝指数 / 胆固醇偏高'
+            };
+            const pdfRiskSignals = [];
+            for (let i = 1; i <= 10; i++) {
+                if (qValues['q' + i] === 0) pdfRiskSignals.push(riskSignalMapForPdf['q' + i]);
+            }
+            if (pdfRiskSignals.length === 0) {
+                pdfRiskSignals.push('规律作息，作息健康', '饮食清淡均衡', '有运动习惯');
+            }
+
+            // situation / outcome / obstacle 显示文字
+            const situationMap = {
+                "体检发现肝指数/胆固醇偏高": "刚体检发现肝指数 / 胆固醇偏高",
+                "有脂肪肝/B型肝炎史":         "有脂肪肝或 B 型肝炎史，一直未改善",
+                "经常觉得累、容易生病":        "经常觉得累、容易生病，想保养肝脏",
+                "长期吃药担心引发肝炎":        "长期吃药，担心引发药物性肝炎"
+            };
+            const outcomeMap = {
+                "降低并稳定肝指数":  "降低并稳定肝指数，体检恢复正常",
+                "消除内脏脂肪":      "消除内脏脂肪，减轻肝脏负担",
+                "改善严重疲劳":      "改善严重疲劳，恢复每天精力充沛",
+                "排毒退火改善气色":  "彻底排毒退火，改善气色和睡眠"
+            };
+            const obstacleMap = {
+                "工作忙应酬多无法控制作息":  "工作忙、应酬多，要完全改作息和戒酒确实难",
+                "试过其他纯补肝产品没效":    "试过其他补肝品没效",
+                "缺乏健康知识不知从何下手":  "不知道从何下手"
+            };
+            const big3Val = document.getElementById('big3').value;
+            const difficultyMap = {
+                "工作忙应酬多无法控制作息":  "你工作忙、应酬多，要完全改作息和戒酒，确实难。",
+                "试过其他纯补肝产品没效":    "你说试过补肝品没效 — 因为问题不在「补」，是在炎症没先处理。",
+                "缺乏健康知识不知从何下手":  "你说不知道从何下手 — 不用一次全做，从最简单那项开始就好。"
+            };
+            const difficultyLine = difficultyMap[big3Val] || "要把这 4 件事 100% 做到，对一般人确实不容易。";
+
+            // 30 天计划 — 饮食/作息/运动
+            const dietItemsPdf = [];
+            if (qValues.q3 <= 3) dietItemsPdf.push({tag:"针对你「高油煎炸饮食」", action:"戒掉 5 样：油炸、烧烤、糕点、含糖饮料、加工肉。每天加 3 样：深绿色蔬菜、莓果、绿茶。"});
+            if (qValues.q6 <= 3) dietItemsPdf.push({tag:"针对你「腹部肥胖」", action:"白米改糙米或燕麦；早餐加一颗水煮蛋；戒含糖饮料。"});
+            if (currentSituation === "体检发现肝指数/胆固醇偏高") dietItemsPdf.push({tag:"针对你「肝指数偏高」", action:"每天 1500ml 温水 + 早晨空腹喝柠檬温水。"});
+            if (outcome === "消除内脏脂肪") dietItemsPdf.push({tag:"针对你的目标「消除内脏脂肪」", action:"晚餐改在 7pm 前吃完；进阶可试 16:8 轻断食。"});
+            if (dietItemsPdf.length === 0) dietItemsPdf.push({tag:"维持健康饮食", action:"三餐清淡（蒸煮代替煎炸），每天 1 份绿叶蔬菜 + 1500ml 温水。"});
+
+            const sleepItemsPdf = [];
+            if (qValues.q1 <= 3) sleepItemsPdf.push({tag:"针对你「经常熬夜」", action:"23:00 前关灯入睡，肝脏修复黄金时段是 23:00 - 凌晨 3:00。"});
+            if (qValues.q4 <= 3) sleepItemsPdf.push({tag:"针对你「睡够还累」", action:"睡前 1 小时停所有屏幕；不吃宵夜（睡眠中肝脏在工作）。"});
+            if (outcome === "改善严重疲劳") sleepItemsPdf.push({tag:"针对你的目标「改善严重疲劳」", action:"周末补眠不超过 2 小时，否则打乱生理时钟。"});
+            if (sleepItemsPdf.length === 0) sleepItemsPdf.push({tag:"维持规律作息", action:"23:00 前睡，每天睡 7 小时。"});
+
+            const exerciseItemsPdf = [];
+            if (qValues.q5 <= 3) exerciseItemsPdf.push({tag:"针对你「缺乏运动」", action:"起步：每天饭后快走 15 分钟（燃烧内脏脂肪最有效的时段）。"});
+            if (qValues.q6 <= 3) exerciseItemsPdf.push({tag:"针对你「腹部肥胖」", action:"进阶：每周 3 次 20 分钟 HIIT — 比慢跑省时 3 倍。"});
+            if (outcome === "消除内脏脂肪") exerciseItemsPdf.push({tag:"针对你的目标「消除内脏脂肪」", action:"加入核心训练（棒式 + 卷腹），每天 5 分钟。"});
+            if (exerciseItemsPdf.length === 0) exerciseItemsPdf.push({tag:"维持运动习惯", action:"每天饭后散步 20-30 分钟。"});
+
+            // Reasoning bullets (Master Liv pitch P7)
+            const reasoningBullets = [];
+            const sitMap = {
+                "体检发现肝指数/胆固醇偏高": '你的现状：<strong>肝指数偏高</strong> → 已经在发炎，不能只做"治标"',
+                "有脂肪肝/B型肝炎史":         '你的现状：<strong>有脂肪肝/B 肝史</strong> → 肝脏修复力下降，需要完整周期',
+                "经常觉得累、容易生病":        '你的现状：<strong>长期疲倦 / 易生病</strong> → 肝脏排毒效率下降',
+                "长期吃药担心引发肝炎":        '你的现状：<strong>长期服药</strong> → 肝脏代谢压力持续'
+            };
+            if (sitMap[currentSituation]) reasoningBullets.push(sitMap[currentSituation]);
+            const habits = [];
+            if (qValues.q1 <= 3) habits.push('熬夜');
+            if (qValues.q2 <= 3) habits.push('应酬饮酒');
+            if (qValues.q3 <= 3) habits.push('饮食高油');
+            if (qValues.q5 <= 3) habits.push('缺乏运动');
+            if (qValues.q7 <= 3) habits.push('高压焦虑');
+            if (habits.length > 0) reasoningBullets.push(`你的高风险习惯：<strong>${habits.slice(0,3).join('、')}</strong> → 每天还在持续消耗肝脏`);
+            reasoningBullets.push(`你的目标：<strong>${outcomeMap[outcome] || outcome}</strong> → 需要给肝脏足够时间`);
+
+            const months = riskClass === 'red' ? '3.5' : '2';
+            const totalDays = riskClass === 'red' ? 105 : 60;
+
+            // ── 完整 pdfData JSON ──
+            const pdfData = {
+                user_name: userName,
+                actual_age: String(userAgeNum),
+                actual_age_num: userAgeNum,
+                liver_age: liverAge,
+                age_diff_num: ageDiffNum,
+                age_diff_display: ageDiffDisplay,
+                risk_class: riskClass,
+                risk_label: riskLabel,
+                risk_emoji: riskClass === 'red' ? '🔴' : (riskClass === 'yellow' ? '🟡' : '🟢'),
+                is_red:    riskClass === 'red',
+                is_yellow: riskClass === 'yellow',
+                is_green:  riskClass === 'green',
+                report_id: 'ML-' + new Date().toISOString().slice(0,10).replace(/-/g,'') + '-' + Math.floor(Math.random()*1000).toString().padStart(3,'0'),
+                test_date: new Date().toISOString().slice(0,10),
+                situation_display: situationMap[currentSituation] || currentSituation,
+                outcome_display:   outcomeMap[outcome] || outcome,
+                obstacle_display:  obstacleMap[big3Val] || big3Val,
+                difficulty_line:   difficultyLine,
+                risk_signals: pdfRiskSignals,
+                diet_items: dietItemsPdf,
+                sleep_items: sleepItemsPdf,
+                exercise_items: exerciseItemsPdf,
+                reasoning_bullets: reasoningBullets,
+                recommended_boxes: recommendedBoxes,
+                months: months,
+                total_days: totalDays,
+                // ── 图片 URLs (jsDelivr CDN) ──
+                liver_image_url:    `${IMG_BASE}/risk-${riskClass}.png`,
+                master_liv_box_url: `${IMG_BASE}/master_liv_box.png`,
+                ginger_image_url:   `${IMG_BASE}/ginger.jpg`,
+                silymarin_image_url:`${IMG_BASE}/silymarin.jpg`,
+                package_image_url:  `${IMG_BASE}/${riskClass === 'red' ? 'package_7boxes.png' : 'package_4boxes.png'}`,
+                trust_image_url:    `${IMG_BASE}/trust-30k.jpg`,
+                testimonial_1_url:  `${IMG_BASE}/testimonial_P1.jpg`,
+                testimonial_2_url:  `${IMG_BASE}/testimonial_P8.jpg`,
+                testimonial_3_url:  `${IMG_BASE}/testimonial_P9.jpg`,
+                testimonial_4_url:  `${IMG_BASE}/testimonial_P12.jpg`,
+                testimonial_5_url:  `${IMG_BASE}/testimonial_P14.jpg`
+            };
+            // 存到 _claimData，让 form_completed + report_claimed 都能 access
+            window._claimData.pdfData = JSON.stringify(pdfData);
+            console.log('📊 pdfData 已建好 (', JSON.stringify(pdfData).length, 'chars)');
+        })();
+        // ═══════════════════════════════════════════════════════════
+
+        // ── 🟢 第 1 次 fetch：填完表 → 捕获 lead（form_completed）──
+        // 这一笔会进 Google Sheet，让你能 retarget「填了表但没领报告」那批人
+        // 用 fire-and-forget + keepalive，不阻挡后面的 result page 渲染
+        try {
+            const formCompletedData = new FormData();
+            Object.entries(window._claimData).forEach(([k, v]) => formCompletedData.append(k, v));
+            formCompletedData.append('formStatus', 'form_completed');
+            formCompletedData.append('formCompletedTimestamp', new Date().toISOString());
+            fetch(GOOGLE_SCRIPT_URL, {
+                method: 'POST',
+                body: formCompletedData,
+                mode: 'no-cors',
+                keepalive: true
+            }).then(() => console.log('✅ 第 1 次：lead 已捕获 (form_completed)'))
+              .catch(err => console.error('form_completed fetch failed', err));
+        } catch (e) {
+            console.error('form_completed error:', e);
+        }
+        // ────────────────────────────────────────────────────────
+
+        // ⚡ 第一行 #领取我的肝龄报告# 是 Strive Flowbuilder 的 keyword trigger
+        //    用 # 包起来确保独特性，不会跟正常对话冲突
+        let waMessage = `#领取我的肝龄报告#\n\nHi 师傅，我是 ${userName} (${document.getElementById('userAge').value})，刚做完《肝龄测试》📊\n\n我想领取我的【免费个性化肝龄分析报告】🙏\n\n请发给我，谢谢！`;
         let waLink = `https://wa.me/${WHATSAPP_NUMBER}?text=${encodeURIComponent(waMessage)}`;
 
         const resultContainer = document.getElementById('dynamic-result-content');
@@ -1086,10 +1279,116 @@
         setTimeout(() => {
             document.getElementById('loading').style.display = 'none';
             document.getElementById('view-result').classList.add('active-view');
-            document.getElementById('res-liver-age').innerText = liverAge;
+            // 🔒 res-liver-age 是 hidden input — 真实 liverAge 仅作 backend 存储用，前端不显示数字
+            document.getElementById('res-liver-age').value = liverAge;
             window.scrollTo({ top: 0, behavior: 'smooth' });
 
+            // ═══════════════════════════════════════════════════════════
+            // 🔒 NEW FLOW: 锁住完整报告，引导用户点【领取免费报告】触发 automation
+            // ═══════════════════════════════════════════════════════════
+            // 1. 计算 risk color / label / image
+            // 2. 用 teaser block 取代旧的段1～段6 详细报告
+            // 3. 按钮 onclick="claimReport()" 触发 automation workflow
+            // ═══════════════════════════════════════════════════════════
+
+            let _riskColor, _riskImage, _riskEmoji, _riskBoxClass;
             if (totalScore <= 50) {
+                _riskColor = 'red';
+                _riskImage = 'images/红色 (高风险:发炎期).png';
+                _riskEmoji = '🔴';
+                _riskBoxClass = 'red-risk';
+            } else if (totalScore <= 80) {
+                _riskColor = 'yellow';
+                _riskImage = 'images/黄色 (中风险:亚健康).png';
+                _riskEmoji = '🟡';
+                _riskBoxClass = 'yellow-risk';
+            } else {
+                _riskColor = 'green';
+                _riskImage = 'images/绿色 (低风险:保养期).png';
+                _riskEmoji = '🟢';
+                _riskBoxClass = 'green-risk';
+            }
+            const _colorPalette = {
+                red:    { primary: '#c0392b', accent: '#e74c3c', bgSoft: '#fff3f3' },
+                yellow: { primary: '#d35400', accent: '#e67e22', bgSoft: '#fffbf0' },
+                green:  { primary: '#1e7e34', accent: '#27ae60', bgSoft: '#f0fff5' }
+            };
+            const _c = _colorPalette[_riskColor];
+            const ageDiffLabel = liverAge > userAgeNum
+                ? `老了 ${liverAge - userAgeNum} 岁`
+                : (liverAge === userAgeNum ? `跟实际持平` : `比实际还年轻 ${userAgeNum - liverAge} 岁`);
+
+            // 🔓 好奇心 CTA — 全部用问句钩子，让用户必须点按钮才能解锁答案
+            // 注：故意不设 className（不要 result-box / red-risk）— 避免红色顶条
+            resultContainer.className = "";
+            resultContainer.removeAttribute("style");
+            const _greenAccent = '#27ae60';     // 绿色 accent
+            const _greenPrimary = '#1e7e34';    // 深绿
+            htmlContent = `
+                <!-- 📋 报告生成卡（唯一显示元素 - 好奇心钩子, 友善绿色） -->
+                <div style="background:linear-gradient(135deg, #f0fff5, #eafaf1); border:3px solid ${_greenAccent}; border-radius:22px; padding:30px 22px; margin-bottom:24px; text-align:center; box-shadow:0 10px 32px ${_greenAccent}25;">
+
+                    <!-- 顶部图标 + 标题 -->
+                    <div style="font-size:3.2rem; line-height:1; margin-bottom:8px;">📋</div>
+                    <p style="margin:0 0 6px; color:${_greenPrimary}; font-weight:900; font-size:1.05rem; letter-spacing:0.5px;">
+                        ${userName}，你的【完整肝龄报告】已生成
+                    </p>
+                    <p style="margin:0 0 22px; color:#666; font-size:0.92rem; line-height:1.7;">
+                        基于你的 <strong>15 题作答</strong> + <strong>4 题深度评估</strong> 生成<br>
+                        <span style="color:${_greenPrimary}; font-weight:700;">点击下方按钮 → 2 分钟内发到你的 WhatsApp</span>
+                    </p>
+
+                    <!-- 5 个好奇心钩子（问句格式 - 不剧透答案） -->
+                    <div style="background:#fff; border-radius:14px; padding:20px 20px; text-align:left; margin-bottom:22px; border:1.5px dashed ${_greenAccent}80;">
+                        <p style="margin:0 0 16px; color:${_greenPrimary}; font-weight:900; font-size:1rem; text-align:center; letter-spacing:0.5px;">
+                            📋 报告将揭秘：
+                        </p>
+                        <div style="display:flex; flex-direction:column; gap:13px;">
+                            <div style="display:flex; align-items:flex-start; gap:11px; font-size:0.94rem; color:#222; line-height:1.65;">
+                                <span style="color:${_greenAccent}; flex-shrink:0; font-size:1rem; font-weight:900;">①</span>
+                                <span><strong>你的肝龄到底是几岁？</strong> 比实际<span style="color:${_greenPrimary};">老 X 岁</span>，还是年轻？(完整数字)</span>
+                            </div>
+                            <div style="display:flex; align-items:flex-start; gap:11px; font-size:0.94rem; color:#222; line-height:1.65;">
+                                <span style="color:${_greenAccent}; flex-shrink:0; font-size:1rem; font-weight:900;">②</span>
+                                <span><strong>哪 ${riskSignals.length || 3} 件日常小事</strong>正在悄悄消耗你的肝脏？(可能你完全没察觉)</span>
+                            </div>
+                            <div style="display:flex; align-items:flex-start; gap:11px; font-size:0.94rem; color:#222; line-height:1.65;">
+                                <span style="color:${_greenAccent}; flex-shrink:0; font-size:1rem; font-weight:900;">③</span>
+                                <span><strong>如果继续放着不管，1 年 / 3 年 / 5 年</strong>后你的肝会变成怎样？(单向恶化路径图)</span>
+                            </div>
+                            <div style="display:flex; align-items:flex-start; gap:11px; font-size:0.94rem; color:#222; line-height:1.65;">
+                                <span style="color:${_greenAccent}; flex-shrink:0; font-size:1rem; font-weight:900;">④</span>
+                                <span><strong>怎样在 30 天内自然把肝指数降下来？</strong> 4 大方向 + 师傅按你状况量身订的方案 (全免费)</span>
+                            </div>
+                            <div style="display:flex; align-items:flex-start; gap:11px; font-size:0.94rem; color:#222; line-height:1.65;">
+                                <span style="color:${_greenAccent}; flex-shrink:0; font-size:1rem; font-weight:900;">⑤</span>
+                                <span><strong>跟你状况一模一样的人，3 个月后变成怎样？</strong> (真实顾客时间轴 + 见证)</span>
+                            </div>
+                        </div>
+                    </div>
+
+                    <!-- ⭐ CORE CTA -->
+                    <a href="${waLink}" target="_blank" onclick="claimReport()" class="btn btn-whatsapp" style="margin-top:8px; font-size:1.35rem !important; padding:22px; box-shadow:0 6px 20px rgba(37,211,102,0.35);">
+                        📲 领取我的免费报告
+                    </a>
+                    <p class="wa-subtext" style="margin-top:12px; font-size:0.88rem; color:#444;">
+                        ✅ 100% 免费 &nbsp;·&nbsp; 📩 2 分钟内发到 WhatsApp &nbsp;·&nbsp; 🚫 不强推任何产品
+                    </p>
+                    <p style="font-size:0.8rem; color:#888; margin:14px 0 0;">
+                        📊 已有 <strong style="color:${_greenPrimary};">3,000+</strong> 位大马朋友领取了报告
+                    </p>
+                </div>
+            `;
+
+            // 把渲染好的 teaser 注入结果区
+            resultContainer.innerHTML = htmlContent;
+
+            // 跳过下面旧的 if/else if/else（用 return 提前结束）
+            return;
+            // ═══════════════════════════════════════════════════════════
+            // 以下是旧的详细报告渲染逻辑 — 已停用，留着方便日后回滚
+            // ═══════════════════════════════════════════════════════════
+            if (false /* DISABLED */) {
                 resultContainer.className = "result-box red-risk";
                 htmlContent = `
                     ${personalizedSummary}
